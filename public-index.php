@@ -5,7 +5,8 @@ require dirname(__DIR__) . '/src/bootstrap.php';
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-    || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https' && env('TRUST_PROXY') === '1');
+    || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https'
+        && (env('TRUST_PROXY') === '1' || env('RAILWAY_PUBLIC_DOMAIN') !== ''));
 security_headers($isHttps);
 
 // ---------- Telegram webhook ----------
@@ -23,6 +24,10 @@ if ($path === '/telegram/webhook') {
     }
     $update = json_decode(file_get_contents('php://input') ?: '', true);
     if (!is_array($update)) { http_response_code(400); exit('bad json'); }
+    try {
+        $ready = db()->query("SELECT to_regclass('public.processed_updates') AS t")->fetch()['t'] ?? null;
+    } catch (Throwable $e) { $ready = null; }
+    if (!$ready) { http_response_code(503); exit('starting'); } // Telegram retries
     try {
         bot_handle_update(db(), $update, fn($m, $p) => tg_api($m, $p));
     } catch (Throwable $e) {
@@ -45,11 +50,49 @@ function json_out(array $data, int $http = 200): never {
 function h(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 function toman(int $n): string { return number_format($n) . ' تومان'; }
 
+// ---------- Health: what is ready, and exactly which variable is missing ----------
+// Always HTTP 200 once Apache is up, so the deploy goes live and this page
+// stays reachable to explain a missing variable; readiness is in the body.
+// Only variable NAMES and states are shown, never values.
+if ($path === '/api/v1/health') {
+    json_out(health_status());
+}
+if ($path === '/health') {
+    $hs = health_status();
+    $row = fn(string $label, bool $ok, string $detail) =>
+        '<tr><td>' . h($label) . '</td><td>' . ($ok ? '✅' : '❌') . '</td><td>' . h($detail) . '</td></tr>';
+    $html = '<h1>وضعیت ربات</h1>'
+        . ($hs['ready']
+            ? '<p class="ok">🎉 همه‌چیز آماده است؛ به ربات /start بفرست.</p>'
+            : '<p class="err">هنوز کامل آماده نیست؛ موارد زیر را در Variables ریلوی درست کن و دوباره Deploy بزن. هیچ دستوری لازم نیست.</p>')
+        . '<div class="card"><table>'
+        . $row('دیتابیس PostgreSQL', $hs['db'] === 'connected', $hs['db'] === 'connected' ? 'وصل است' : 'وصل نیست؛ سرویس PostgreSQL را در Railway اضافه کن')
+        . $row('جدول‌ها (migration خودکار)', $hs['migrated'], $hs['migrated'] ? 'ساخته شده‌اند' : 'هنوز ساخته نشده‌اند')
+        . $row('ادمین پنل', $hs['admin'] === 'ready', $hs['admin'] === 'ready' ? 'آماده است؛ از /admin وارد شو' : 'ADMIN_USERNAME و ADMIN_PASSWORD را در Variables بگذار')
+        . $row('وبهوک تلگرام', $hs['webhook'] === 'connected',
+            $hs['webhook'] === 'connected' ? 'تنظیم شده' . ($hs['bot'] ? ' (@' . $hs['bot'] . ')' : '') : 'تنظیم نشده؛ BOT_TOKEN و دومین را بررسی کن')
+        . $row('ورکر تحویل خودکار', $hs['worker'] === 'running', $hs['worker'] === 'running' ? 'در حال اجراست' : 'هنوز ضربانش دیده نشده')
+        . '</table></div>';
+    if ($hs['problems']) {
+        $html .= '<div class="card"><h2>متغیرهای کم یا اشتباه در Variables</h2><ul>';
+        foreach ($hs['problems'] as $pr) {
+            $html .= '<li><code dir="ltr">' . h($pr['name']) . '</code> — ' . h($pr['reason']) . '</li>';
+        }
+        $html .= '</ul></div>';
+    }
+    echo '<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">'
+        . '<meta name="viewport" content="width=device-width,initial-scale=1"><title>وضعیت ربات</title><style>'
+        . 'body{font-family:Tahoma,sans-serif;background:#0b1e3a;color:#eaf2ff;margin:0;padding:20px}'
+        . '.card{background:#12305e;border-radius:14px;padding:18px;margin:12px 0}'
+        . 'table{width:100%;border-collapse:collapse}td{padding:8px;border-bottom:1px solid #274b7d}'
+        . '.err{color:#ff9c9c}.ok{color:#8dffb0}</style></head><body>' . $html . '</body></html>';
+    exit;
+}
+
 // ---------- API (for the Telegram bot; server-side only) ----------
 if (str_starts_with($path, '/api/')) {
     try {
         $pdo = db();
-        if ($path === '/api/v1/health') json_out(['ok' => true, 'db' => 'connected']);
         // BOT_API_KEY comes from env only; it is never written in source.
         $apiKey = env('BOT_API_KEY');
         if (strlen($apiKey) < 32 || !hash_equals($apiKey, $_SERVER['HTTP_X_API_KEY'] ?? '')) {
@@ -171,8 +214,17 @@ if ($path === '/admin/login') {
             $flash = 'نام کاربری یا رمز اشتباه است.';
         }
     }
+    $adminNote = '';
+    try {
+        $adminCount = (int)$pdo->query('SELECT count(*) c FROM admins')->fetch()['c'];
+    } catch (Throwable $e) { $adminCount = 0; }
+    if ($adminCount === 0) {
+        $adminNote = '<p class="err">هنوز ادمینی ساخته نشده. در Variables ریلوی '
+            . '<code dir="ltr">ADMIN_USERNAME</code> و <code dir="ltr">ADMIN_PASSWORD</code> '
+            . 'را بگذار و دوباره Deploy بزن؛ ادمین خودش ساخته می‌شود و هیچ دستوری لازم نیست.</p>';
+    }
     echo page('ورود ادمین', '<form method="post" class="card narrow">'
-        . csrf_field() . '<h1>ورود پنل ادمین</h1>'
+        . csrf_field() . '<h1>ورود پنل ادمین</h1>' . $adminNote
         . ($flash ? '<p class="err">' . h($flash) . '</p>' : '')
         . '<label>نام کاربری<input name="username" required autocomplete="username"></label>'
         . '<label>رمز عبور<input name="password" type="password" required autocomplete="current-password"></label>'
@@ -305,7 +357,12 @@ if ($path === '/' || $path === '/admin') {
         (SELECT coalesce(sum(total_toman),0) FROM orders WHERE status='delivered') delivered_sum,
         (SELECT count(*) FROM orders WHERE status='pending_delivery') pending,
         (SELECT coalesce(sum(wallet_balance),0) FROM users) wallet_sum")->fetch();
-    echo page('داشبورد', flash_html($flash) . '<h1>داشبورد خدمات تلگرام</h1><div class="grid">'
+    $hs = health_status();
+    $startupBanner = $hs['ready']
+        ? '<p class="badge">✅ راه‌اندازی خودکار کامل است: دیتابیس، ادمین، وبهوک و ورکر بالا هستند.</p>'
+        : '<p class="err">⚠️ راه‌اندازی کامل نیست؛ متغیرهای کم: '
+            . h(implode('، ', $hs['missing']) ?: '—') . ' — جزئیات در صفحه /health</p>';
+    echo page('داشبورد', flash_html($flash) . '<h1>داشبورد خدمات تلگرام</h1>' . $startupBanner . '<div class="grid">'
         . '<div class="card">کاربران<div class="big">' . (int)$s['users'] . '</div></div>'
         . '<div class="card">سفارش‌ها<div class="big">' . (int)$s['orders'] . '</div></div>'
         . '<div class="card">در انتظار تحویل<div class="big">' . (int)$s['pending'] . '</div></div>'
@@ -464,7 +521,10 @@ if ($path === '/admin/gift-account') {
 }
 if ($path === '/admin/settings') {
     require_perm('settings');
-    $rows = $pdo->query('SELECT * FROM settings ORDER BY key')->fetchAll();
+    $rows = $pdo->query("SELECT * FROM settings
+        WHERE key NOT LIKE 'startup_%' AND key NOT LIKE 'webhook_%'
+          AND key NOT LIKE 'worker_%' AND key <> 'admin_status'
+        ORDER BY key")->fetchAll();
     $html = flash_html($flash) . '<h1>تنظیمات</h1><div class="card"><form method="post" action="/admin/settings/save">' . csrf_field();
     foreach ($rows as $r) $html .= '<label>' . h($r['key']) . '<input name="' . h($r['key']) . '" value="' . h($r['value']) . '"></label>';
     echo page('تنظیمات', $html . '<button>ذخیره</button></form></div>'); exit;

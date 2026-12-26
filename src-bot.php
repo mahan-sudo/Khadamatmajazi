@@ -22,7 +22,15 @@ function bot_token(): string {
 
 /** Real Telegram API call. Token travels only in the request URL to Telegram. */
 function tg_api(string $method, array $params): array {
-    $url = 'https://api.telegram.org/bot' . bot_token() . '/' . $method;
+    // TELEGRAM_API_BASE exists only so tests can use a local mock server;
+    // it is never needed in Railway Variables. Anything that is not the
+    // real Telegram host or a localhost mock is ignored, so the token can
+    // never be redirected to a third party by a stray variable.
+    $base = rtrim(env('TELEGRAM_API_BASE', 'https://api.telegram.org'), '/');
+    if (!preg_match('#^(https://api\.telegram\.org|http://(127\.0\.0\.1|localhost)(:\d+)?)$#', $base)) {
+        $base = 'https://api.telegram.org';
+    }
+    $url = $base . '/bot' . bot_token() . '/' . $method;
     $ctx = stream_context_create(['http' => [
         'method' => 'POST',
         'header' => "Content-Type: application/json\r\n",
@@ -37,7 +45,8 @@ function tg_api(string $method, array $params): array {
         error_log('telegram api error: ' . $method);
         throw new RuntimeException('خطا در ارتباط با تلگرام');
     }
-    return $res['result'] ?? [];
+    // Some methods (setWebhook) return result:true instead of an object.
+    return is_array($res['result'] ?? null) ? $res['result'] : [];
 }
 
 function fa_digits(string $s): string {

@@ -20,14 +20,12 @@ declare(strict_types=1);
 function backup_key(): string {
     $raw = env('BACKUP_ENCRYPTION_KEY');
     if ($raw === '') throw new RuntimeException('BACKUP_ENCRYPTION_KEY در env تنظیم نشده است');
-    $key = base64_decode($raw, true);
-    if ($key === false || strlen($key) !== SODIUM_CRYPTO_SECRETBOX_KEYBYTES) {
-        throw new RuntimeException('BACKUP_ENCRYPTION_KEY باید base64 دقیقاً ۳۲ بایت باشد');
-    }
     if (env('DATA_ENCRYPTION_KEY') !== '' && hash_equals(env('DATA_ENCRYPTION_KEY'), $raw)) {
         throw new RuntimeException('کلید بکاپ باید با کلید داده فرق داشته باشد');
     }
-    return $key;
+    // Same rule as the data key: base64-32 as-is, else any >=32-char random
+    // string derived with its own label so the two keys never collide.
+    return derive_key($raw, 'blu-backup-key');
 }
 
 function backup_encrypt(string $sql): string {

@@ -27,4 +27,11 @@ RUN php assemble.php \
  && find /var/www/html -type f -exec chmod 0644 {} + \
  && find /var/www/html -type d -exec chmod 0755 {} +
 # Railway injects PORT (Mahan uses 8080); Apache must listen on it.
-CMD ["sh", "-c", "sed -i \"s/^Listen .*/Listen ${PORT:-80}/\" /etc/apache2/ports.conf && sed -i \"s/<VirtualHost \\*:.*>/<VirtualHost *:${PORT:-80}>/\" /etc/apache2/sites-available/000-default.conf && exec apache2-foreground"]
+# Automatic startup, no manual command ever: before Apache, the container
+# runs bin/set-webhook.php, which waits for PostgreSQL, migrates, creates
+# the initial admin from ADMIN_USERNAME/ADMIN_PASSWORD and sets the
+# Telegram webhook — all from Variables. Then the delivery worker loops in
+# the background next to Apache (no separate cron/worker service). If a
+# variable is missing, startup logs exactly which one and Apache still
+# starts so /health can explain it.
+CMD ["sh", "-c", "sed -i \"s/^Listen .*/Listen ${PORT:-80}/\" /etc/apache2/ports.conf && sed -i \"s/<VirtualHost \\*:.*>/<VirtualHost *:${PORT:-80}>/\" /etc/apache2/sites-available/000-default.conf; php bin/set-webhook.php || true; php bin/worker.php --loop & exec apache2-foreground"]

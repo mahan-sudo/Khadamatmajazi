@@ -8,19 +8,26 @@ declare(strict_types=1);
  * outside public_html). They are never written to source, the database,
  * logs, the admin panel, or a backup file.
  *
- * DATA_ENCRYPTION_KEY: base64 of exactly 32 random bytes.
- *   php -r "echo base64_encode(random_bytes(32)),PHP_EOL;"
+ * DATA_ENCRYPTION_KEY: any long random string of at least 32 characters
+ * (a base64 string of exactly 32 random bytes is also accepted as-is).
  * Keep a copy of this key somewhere safe and separate from the server and
  * from backups: without it, encrypted fields cannot be read back.
  */
+function derive_key(string $raw, string $label): string {
+    $decoded = base64_decode($raw, true);
+    if ($decoded !== false && strlen($decoded) === SODIUM_CRYPTO_SECRETBOX_KEYBYTES
+        && base64_encode($decoded) === $raw) {
+        return $decoded; // canonical base64-32 key, used directly
+    }
+    if (strlen($raw) < 32) {
+        throw new RuntimeException('کلید رمزنگاری باید حداقل ۳۲ کاراکتر تصادفی باشد');
+    }
+    return hash('sha256', $label . "\0" . $raw, true);
+}
 function data_key(): string {
     $raw = env('DATA_ENCRYPTION_KEY');
     if ($raw === '') throw new RuntimeException('DATA_ENCRYPTION_KEY در env تنظیم نشده است');
-    $key = base64_decode($raw, true);
-    if ($key === false || strlen($key) !== SODIUM_CRYPTO_SECRETBOX_KEYBYTES) {
-        throw new RuntimeException('DATA_ENCRYPTION_KEY باید base64 دقیقاً ۳۲ بایت باشد');
-    }
-    return $key;
+    return derive_key($raw, 'blu-data-key');
 }
 
 /** Encrypt one sensitive field (XSalsa20-Poly1305 via libsodium secretbox). */

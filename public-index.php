@@ -72,6 +72,7 @@ if ($path === '/health') {
         . $row('ادمین پنل', $hs['admin'] === 'ready', $hs['admin'] === 'ready' ? 'آماده است؛ از /admin وارد شو' : 'ADMIN_USERNAME و ADMIN_PASSWORD را در Variables بگذار')
         . $row('وبهوک تلگرام', $hs['webhook'] === 'connected',
             $hs['webhook'] === 'connected' ? 'تنظیم شده' . ($hs['bot'] ? ' (@' . $hs['bot'] . ')' : '') : 'تنظیم نشده؛ BOT_TOKEN و دومین را بررسی کن')
+        . $row('نسخه منوی ربات', true, APP_VERSION)
         . $row('ورکر تحویل خودکار', $hs['worker'] === 'running', $hs['worker'] === 'running' ? 'در حال اجراست' : 'هنوز ضربانش دیده نشده')
         . '</table></div>';
     if ($hs['problems']) {

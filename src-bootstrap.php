@@ -1,6 +1,11 @@
 <?php
 declare(strict_types=1);
 
+// Visible deploy marker: shown in the bot /start message and on /health,
+// so it is obvious whether Railway is running the new code or an old
+// deployment. Bump it whenever the bot menu changes.
+const APP_VERSION = '2.1';
+
 // Minimal .env loader (real environment variables always win).
 // On cPanel put .env one level above public_html if possible; on Railway use Variables.
 (function (): void {
@@ -387,6 +392,7 @@ function health_status(): array {
     $out = [
         'ok' => false,
         'ready' => false,
+        'version' => APP_VERSION,
         'missing' => array_column($problems, 'name'),
         'problems' => $problems,
         'db' => 'not_connected',

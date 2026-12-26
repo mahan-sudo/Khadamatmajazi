@@ -117,22 +117,22 @@ function service_categories(): array {
     return [
         'stars_gift' => [
             'title' => 'استارز و گیفت',
-            'intro' => 'استارز یا گیفت موردنظرتان را انتخاب کنید. قیمت هر مورد روی همان دکمه آمده است.',
+            'intro' => 'مورد را انتخاب کنید.',
             'codes' => ['stars', 'gift_stars'],
         ],
         'channel' => [
             'title' => 'خدمات کانال',
-            'intro' => 'خدمت موردنظرتان را انتخاب کنید. قیمت هر مورد روی همان دکمه آمده است.',
+            'intro' => 'خدمت را انتخاب کنید.',
             'codes' => ['channel_views', 'channel_reactions', 'stars_reaction'],
         ],
         'premium' => [
             'title' => 'پرمیوم تلگرام',
-            'intro' => 'مدت اشتراک را انتخاب کنید. قیمت هر دوره روی همان دکمه آمده است.',
+            'intro' => 'مدت اشتراک را انتخاب کنید.',
             'codes' => ['premium_3', 'premium_6', 'premium_12'],
         ],
         'crypto' => [
             'title' => 'ارز دیجیتال',
-            'intro' => 'ارز موردنظرتان را انتخاب کنید. قیمت هر واحد روی همان دکمه آمده است.',
+            'intro' => 'ارز را انتخاب کنید.',
             'codes' => ['gram', 'trx'],
         ],
     ];
@@ -235,17 +235,18 @@ function bot_handle_update(PDO $pdo, array $update, callable $send): bool {
         $name = trim((string)($from['first_name'] ?? ''));
         $hello = $name !== '' ? "سلام {$name}، خوش آمدید." : 'سلام، خوش آمدید.';
         $reply("{$shop}\n\n{$hello}\nموجودی کیف پول: " . toman_fa($bal)
-            . "\n\nخدمات فروشگاه: استارز و گیفت، خدمات کانال، پرمیوم تلگرام و ارز دیجیتال."
-            . "\nاز منوی پایین صفحه، بخش موردنظرتان را انتخاب کنید.", main_keyboard($isAdmin));
+            . "\n\nاز منوی پایین صفحه شروع کنید."
+            . "\nنسخه منو: " . APP_VERSION, main_keyboard($isAdmin));
     };
     $showServices = function () use ($reply, $pdo, $userId) {
         bot_set_state($pdo, $userId, 'idle');
-        $kb = [];
+        $buttons = [];
         foreach (service_categories() as $key => $category) {
-            $kb[] = [['text' => $category['title'], 'callback_data' => 'cat:' . $key]];
+            $buttons[] = ['text' => $category['title'], 'callback_data' => 'cat:' . $key];
         }
+        $kb = array_chunk($buttons, 2);
         $kb[] = [back_button('menu:main')];
-        $reply("خرید خدمات\n\nدسته موردنظرتان را انتخاب کنید.", ['inline_keyboard' => $kb]);
+        $reply("خرید خدمات\n\nدسته را انتخاب کنید.", ['inline_keyboard' => $kb]);
     };
     $showCategory = function (string $key) use ($reply, $pdo, $userId) {
         $categories = service_categories();
@@ -257,13 +258,30 @@ function bot_handle_update(PDO $pdo, array $update, callable $send): bool {
         $st->execute($category['codes']);
         $byCode = [];
         foreach ($st->fetchAll() as $row) $byCode[$row['code']] = $row;
+        // Sellable services are buttons (name + price only). Services that
+        // are not connected yet never become a long wall of «متصل نیست»
+        // buttons: they are one short «به‌زودی» list in the text.
         $kb = [];
+        $soon = [];
         foreach ($category['codes'] as $code) {
             if (!isset($byCode[$code])) continue;
-            $kb[] = [['text' => service_button_label($byCode[$code]), 'callback_data' => 'svc:' . $code]];
+            $svc = $byCode[$code];
+            if (service_ready($svc)) {
+                $kb[] = [['text' => service_button_label($svc), 'callback_data' => 'svc:' . $code]];
+            } else {
+                $soon[] = (int)$svc['price_toman'] > 0
+                    ? service_button_label($svc)
+                    : service_display_name($svc);
+            }
         }
+        $readyCount = count($kb);
         $kb[] = [back_button('menu:services')];
-        $reply($category['title'] . "\n\n" . $category['intro'], ['inline_keyboard' => $kb]);
+        $text = $category['title'] . "\n\n"
+            . ($readyCount === 0
+                ? 'فعلاً خدمتی در این دسته فعال نیست.'
+                : $category['intro']);
+        if ($soon) $text .= "\n\nبه‌زودی:\n" . implode("\n", $soon);
+        $reply($text, ['inline_keyboard' => $kb]);
     };
     $showWallet = function () use ($reply, $pdo, $userId) {
         bot_set_state($pdo, $userId, 'idle');
@@ -340,8 +358,7 @@ function bot_handle_update(PDO $pdo, array $update, callable $send): bool {
         foreach ($rows as $r) {
             $ready = service_ready($r);
             $text .= "\n" . service_display_name($r) . ' — ' . toman_fa((int)$r['price_toman']) . "/{$r['unit']}"
-                . ' — ' . (!empty($r['is_enabled']) ? 'فعال' : 'غیرفعال')
-                . ' — ' . ($ready ? 'متصل' : 'متصل نیست');
+                . ' — ' . ($ready ? 'آماده فروش' : (!empty($r['is_enabled']) ? 'فعال، بدون اتصال' : 'غیرفعال'));
             $kb[] = [
                 ['text' => (!empty($r['is_enabled']) ? 'فعال: ' : 'غیرفعال: ') . service_display_name($r),
                  'callback_data' => 'admin:svc_toggle:' . $r['code']],
@@ -419,7 +436,7 @@ function bot_handle_update(PDO $pdo, array $update, callable $send): bool {
             $data = (string)($cb['data'] ?? '');
             if (!rate_limit($pdo, 'bot:' . $userId, 60)) { $reply('درخواست‌ها با فاصله کوتاه ارسال شده‌اند. چند لحظه صبر کنید و دوباره تلاش کنید.'); return true; }
 
-            if ($data === 'menu:main') { $showMain(); return true; }
+            if (in_array($data, ['menu:main', 'main', 'home', 'menu:home'], true)) { $showMain(); return true; }
             if ($data === 'menu:services') { $showServices(); return true; }
             if (str_starts_with($data, 'cat:')) { $showCategory(substr($data, 4)); return true; }
             if ($data === 'menu:wallet') { $showWallet(); return true; }
@@ -595,9 +612,9 @@ function bot_handle_update(PDO $pdo, array $update, callable $send): bool {
 
             // Persistent bottom-menu buttons send plain text. Handle them
             // before any in-progress state so the menu always works.
-            if ($text === 'خرید خدمات') { $showServices(); return true; }
+            if ($text === 'خرید خدمات' || $text === 'خدمات') { $showServices(); return true; }
             if ($text === 'کیف پول') { $showWallet(); return true; }
-            if ($text === 'سفارش‌ها') { $showOrders(); return true; }
+            if ($text === 'سفارش‌ها' || $text === 'سفارش‌های من') { $showOrders(); return true; }
             if ($text === 'پشتیبانی') { $showSupport(); return true; }
             if ($text === 'پنل ادمین') {
                 if (!$isAdmin) { $reply('این بخش در دسترس شما نیست.', main_keyboard(false)); return true; }

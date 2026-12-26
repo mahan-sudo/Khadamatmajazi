@@ -90,15 +90,23 @@ function back_keyboard(string $callback = 'menu:main'): array {
     return ['inline_keyboard' => [[back_button($callback)]]];
 }
 function main_keyboard(bool $isAdmin = false): array {
+    // Persistent reply keyboard at the bottom of the chat. Sending it on
+    // /start replaces any reply keyboard Telegram kept from an older bot
+    // version; the previous inline-only main menu looked almost identical
+    // to the old one, so users could not tell the menu had changed.
     $rows = [
-        [['text' => 'خرید خدمات', 'callback_data' => 'menu:services', 'style' => 'primary']],
-        [['text' => 'کیف پول', 'callback_data' => 'menu:wallet'],
-         ['text' => 'سفارش‌ها', 'callback_data' => 'menu:orders']],
-        [['text' => 'پشتیبانی', 'callback_data' => 'menu:support']],
+        [['text' => 'خرید خدمات', 'style' => 'primary']],
+        [['text' => 'کیف پول'], ['text' => 'سفارش‌ها']],
+        [['text' => 'پشتیبانی']],
     ];
     // Below the services, only for the admin (ADMIN_TELEGRAM_ID).
-    if ($isAdmin) $rows[] = [['text' => 'پنل ادمین', 'callback_data' => 'admin:panel']];
-    return ['inline_keyboard' => $rows];
+    if ($isAdmin) $rows[] = [['text' => 'پنل ادمین']];
+    return [
+        'keyboard' => $rows,
+        'resize_keyboard' => true,
+        'is_persistent' => true,
+        'input_field_placeholder' => 'از منوی پایین انتخاب کنید',
+    ];
 }
 function admin_back_keyboard(): array {
     return back_keyboard('admin:panel');
@@ -227,7 +235,8 @@ function bot_handle_update(PDO $pdo, array $update, callable $send): bool {
         $name = trim((string)($from['first_name'] ?? ''));
         $hello = $name !== '' ? "سلام {$name}، خوش آمدید." : 'سلام، خوش آمدید.';
         $reply("{$shop}\n\n{$hello}\nموجودی کیف پول: " . toman_fa($bal)
-            . "\n\nبرای شروع، یکی از بخش‌های زیر را انتخاب کنید.", main_keyboard($isAdmin));
+            . "\n\nخدمات فروشگاه: استارز و گیفت، خدمات کانال، پرمیوم تلگرام و ارز دیجیتال."
+            . "\nاز منوی پایین صفحه، بخش موردنظرتان را انتخاب کنید.", main_keyboard($isAdmin));
     };
     $showServices = function () use ($reply, $pdo, $userId) {
         bot_set_state($pdo, $userId, 'idle');
@@ -295,6 +304,11 @@ function bot_handle_update(PDO $pdo, array $update, callable $send): bool {
                 . "\nوضعیت: " . order_status_fa($r['status']);
         }
         $reply($text, back_keyboard());
+    };
+
+    $showSupport = function () use ($reply, $pdo, $userId) {
+        bot_set_state($pdo, $userId, 'await_support');
+        $reply("پشتیبانی\n\nپیامتان را بنویسید تا برای بررسی ثبت شود. اگر درباره سفارش مشخصی است، شماره سفارش را هم در پیام بیاورید.", back_keyboard());
     };
 
     // ---- Admin panel inside the bot (only ADMIN_TELEGRAM_ID) ----
@@ -410,11 +424,7 @@ function bot_handle_update(PDO $pdo, array $update, callable $send): bool {
             if (str_starts_with($data, 'cat:')) { $showCategory(substr($data, 4)); return true; }
             if ($data === 'menu:wallet') { $showWallet(); return true; }
             if ($data === 'menu:orders') { $showOrders(); return true; }
-            if ($data === 'menu:support') {
-                bot_set_state($pdo, $userId, 'await_support');
-                $reply("پشتیبانی\n\nپیامتان را بنویسید تا برای بررسی ثبت شود. اگر درباره سفارش مشخصی است، شماره سفارش را هم در پیام بیاورید.", back_keyboard());
-                return true;
-            }
+            if ($data === 'menu:support') { $showSupport(); return true; }
             if (str_starts_with($data, 'admin:')) {
                 // Server-side check on EVERY admin action: hiding the button
                 // is not the protection. Non-admins get a plain denial and
@@ -571,16 +581,29 @@ function bot_handle_update(PDO $pdo, array $update, callable $send): bool {
         if ($msg) {
             $text = trim((string)($msg['text'] ?? ''));
             if (!rate_limit($pdo, 'bot:' . $userId, 60)) { $reply('درخواست‌ها با فاصله کوتاه ارسال شده‌اند. چند لحظه صبر کنید و دوباره تلاش کنید.'); return true; }
-            if ($text === '/start' || $text === '/menu') { $showMain(); return true; }
-            if ($text === '/wallet') { $showWallet(); return true; }
-            if ($text === '/orders') { $showOrders(); return true; }
-            if ($text === '/support') {
-                bot_set_state($pdo, $userId, 'await_support');
-                $reply("پشتیبانی\n\nپیامتان را بنویسید تا برای بررسی ثبت شود. اگر درباره سفارش مشخصی است، شماره سفارش را هم در پیام بیاورید.", back_keyboard());
-                return true;
+            // Accept /start, /start@BotUsername and /start with a payload;
+            // exact matching made some clients appear to ignore the menu.
+            $command = '';
+            if (preg_match('/^\/([a-z_]+)(?:@[A-Za-z0-9_]+)?(?:\s+.*)?$/s', $text, $m)) {
+                $command = strtolower($m[1]);
             }
-            if ($text === '/cancel') { $showMain(); return true; }
-            if ($text === '/admin') {
+            if ($command === 'start' || $command === 'menu') { $showMain(); return true; }
+            if ($command === 'wallet') { $showWallet(); return true; }
+            if ($command === 'orders') { $showOrders(); return true; }
+            if ($command === 'support') { $showSupport(); return true; }
+            if ($command === 'cancel') { $showMain(); return true; }
+
+            // Persistent bottom-menu buttons send plain text. Handle them
+            // before any in-progress state so the menu always works.
+            if ($text === 'خرید خدمات') { $showServices(); return true; }
+            if ($text === 'کیف پول') { $showWallet(); return true; }
+            if ($text === 'سفارش‌ها') { $showOrders(); return true; }
+            if ($text === 'پشتیبانی') { $showSupport(); return true; }
+            if ($text === 'پنل ادمین') {
+                if (!$isAdmin) { $reply('این بخش در دسترس شما نیست.', main_keyboard(false)); return true; }
+                $showAdminPanel(); return true;
+            }
+            if ($command === 'admin') {
                 if (!$isAdmin) { $reply('این بخش در دسترس شما نیست.', main_keyboard(false)); return true; }
                 $showAdminPanel(); return true;
             }

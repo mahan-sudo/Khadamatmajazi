@@ -15,7 +15,7 @@ if ($path === '/telegram/webhook') {
     require dirname(__DIR__) . '/src/bot.php';
     $secret = env('TELEGRAM_WEBHOOK_SECRET');
     $given = $_SERVER['HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN'] ?? '';
-    if ($method !== 'POST' || strlen($secret) < 32 || !hash_equals($secret, $given)
+    if ($method !== 'POST' || trim($secret) === '' || !hash_equals($secret, $given)
         || env('BOT_TOKEN') === '') {
         http_response_code(403); exit('forbidden');
     }
@@ -65,6 +65,7 @@ if ($path === '/health') {
         . ($hs['ready']
             ? '<p class="ok">🎉 همه‌چیز آماده است؛ به ربات /start بفرست.</p>'
             : '<p class="err">هنوز کامل آماده نیست؛ موارد زیر را در Variables ریلوی درست کن و دوباره Deploy بزن. هیچ دستوری لازم نیست.</p>')
+        . '<p>رمزها را لازم نیست حفظ کنی؛ در Variables می‌مانند. فقط یک جای امن یادداشتشان کن.</p>'
         . '<div class="card"><table>'
         . $row('دیتابیس PostgreSQL', $hs['db'] === 'connected', $hs['db'] === 'connected' ? 'وصل است' : 'وصل نیست؛ سرویس PostgreSQL را در Railway اضافه کن')
         . $row('جدول‌ها (migration خودکار)', $hs['migrated'], $hs['migrated'] ? 'ساخته شده‌اند' : 'هنوز ساخته نشده‌اند')
@@ -95,7 +96,7 @@ if (str_starts_with($path, '/api/')) {
         $pdo = db();
         // BOT_API_KEY comes from env only; it is never written in source.
         $apiKey = env('BOT_API_KEY');
-        if (strlen($apiKey) < 32 || !hash_equals($apiKey, $_SERVER['HTTP_X_API_KEY'] ?? '')) {
+        if (trim($apiKey) === '' || !hash_equals($apiKey, $_SERVER['HTTP_X_API_KEY'] ?? '')) {
             json_out(['ok' => false, 'error' => 'unauthorized'], 401);
         }
         if (!rate_limit($pdo, 'api:' . ($_SERVER['REMOTE_ADDR'] ?? ''), 120)) {

@@ -8,10 +8,12 @@ declare(strict_types=1);
  * outside public_html). They are never written to source, the database,
  * logs, the admin panel, or a backup file.
  *
- * DATA_ENCRYPTION_KEY: any long random string of at least 32 characters
- * (a base64 string of exactly 32 random bytes is also accepted as-is).
- * Keep a copy of this key somewhere safe and separate from the server and
- * from backups: without it, encrypted fields cannot be read back.
+ * DATA_ENCRYPTION_KEY: any non-empty string the owner chooses (no minimum
+ * length; a base64 string of exactly 32 random bytes is also accepted
+ * as-is, anything else is stretched to a 32-byte key with SHA-256).
+ * The owner does not need to memorise it: it stays in Variables; keep one
+ * copy noted somewhere safe, separate from server and backups, because
+ * without it encrypted fields cannot be read back.
  */
 function derive_key(string $raw, string $label): string {
     $decoded = base64_decode($raw, true);
@@ -19,8 +21,8 @@ function derive_key(string $raw, string $label): string {
         && base64_encode($decoded) === $raw) {
         return $decoded; // canonical base64-32 key, used directly
     }
-    if (strlen($raw) < 32) {
-        throw new RuntimeException('کلید رمزنگاری باید حداقل ۳۲ کاراکتر تصادفی باشد');
+    if (trim($raw) === '') {
+        throw new RuntimeException('کلید رمزنگاری در env خالی است');
     }
     return hash('sha256', $label . "\0" . $raw, true);
 }
@@ -55,11 +57,11 @@ function decrypt_field(?string $stored): ?string {
  * One-way lookup hash for values we must find by equality (telegram_id)
  * without storing them in plaintext. HMAC with a separate env pepper, so a
  * leaked database alone does not let an attacker brute-force telegram ids.
- * TOKEN_PEPPER: long random string from env, different from every other key.
+ * TOKEN_PEPPER: any non-empty string from env, different from every other key.
  */
 function lookup_hash(string $value): string {
     $pepper = env('TOKEN_PEPPER');
-    if (strlen($pepper) < 32) throw new RuntimeException('TOKEN_PEPPER در env تنظیم نشده یا کوتاه است');
+    if (trim($pepper) === '') throw new RuntimeException('TOKEN_PEPPER در env تنظیم نشده است');
     return hash_hmac('sha256', $value, $pepper);
 }
 

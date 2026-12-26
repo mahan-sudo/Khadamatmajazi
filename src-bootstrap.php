@@ -208,29 +208,29 @@ function env_problems(): array {
     if (!preg_match('/^\d+:[A-Za-z0-9_-]{30,}$/', trim(env('BOT_TOKEN')))) {
         $add('BOT_TOKEN', 'توکن ربات از BotFather را فقط در Variables بگذار');
     }
-    if (strlen(env('TELEGRAM_WEBHOOK_SECRET')) < 32) {
-        $add('TELEGRAM_WEBHOOK_SECRET', 'یک رمز تصادفی حداقل ۳۲ کاراکتری که خودت می‌سازی');
+    if (trim(env('TELEGRAM_WEBHOOK_SECRET')) === '') {
+        $add('TELEGRAM_WEBHOOK_SECRET', 'یک رمز دلخواه خودت را بنویس؛ لازم نیست حفظش کنی، در Variables می‌ماند');
     }
-    if (strlen(env('BOT_API_KEY')) < 32) {
-        $add('BOT_API_KEY', 'یک رمز تصادفی حداقل ۳۲ کاراکتری که خودت می‌سازی');
+    if (trim(env('BOT_API_KEY')) === '') {
+        $add('BOT_API_KEY', 'یک رمز دلخواه خودت را بنویس؛ لازم نیست حفظش کنی، در Variables می‌ماند');
     }
-    if (strlen(env('DATA_ENCRYPTION_KEY')) < 32) {
-        $add('DATA_ENCRYPTION_KEY', 'یک رمز تصادفی حداقل ۳۲ کاراکتری؛ جدا از سرور هم نگهش دار');
+    if (trim(env('DATA_ENCRYPTION_KEY')) === '') {
+        $add('DATA_ENCRYPTION_KEY', 'یک رمز دلخواه خودت را بنویس و یک جای امن یادداشتش کن؛ لازم نیست حفظش کنی');
     }
-    if (strlen(env('BACKUP_ENCRYPTION_KEY')) < 32) {
-        $add('BACKUP_ENCRYPTION_KEY', 'یک رمز تصادفی حداقل ۳۲ کاراکتری، جدا از کلید داده');
+    if (trim(env('BACKUP_ENCRYPTION_KEY')) === '') {
+        $add('BACKUP_ENCRYPTION_KEY', 'یک رمز دلخواه دیگر بنویس (با رمز قبلی فرق داشته باشد) و یک جای امن یادداشتش کن');
     } elseif (env('DATA_ENCRYPTION_KEY') !== ''
         && hash_equals(env('DATA_ENCRYPTION_KEY'), env('BACKUP_ENCRYPTION_KEY'))) {
         $add('BACKUP_ENCRYPTION_KEY', 'باید با DATA_ENCRYPTION_KEY فرق داشته باشد');
     }
-    if (strlen(env('TOKEN_PEPPER')) < 32) {
-        $add('TOKEN_PEPPER', 'یک رمز تصادفی حداقل ۳۲ کاراکتری که خودت می‌سازی');
+    if (trim(env('TOKEN_PEPPER')) === '') {
+        $add('TOKEN_PEPPER', 'یک رمز دلخواه خودت را بنویس؛ لازم نیست حفظش کنی، در Variables می‌ماند');
     }
     if (trim(env('ADMIN_USERNAME')) === '') {
         $add('ADMIN_USERNAME', 'نام کاربری ورود به پنل ادمین، مثلاً mahan');
     }
-    if (strlen(env('ADMIN_PASSWORD')) < 12) {
-        $add('ADMIN_PASSWORD', 'رمز ورود به پنل ادمین، حداقل ۱۲ کاراکتر');
+    if (env('ADMIN_PASSWORD') === '') {
+        $add('ADMIN_PASSWORD', 'رمز ورود به پنل ادمین؛ هر رمزی که خودت دوست داری');
     }
     if (!str_starts_with(public_base_url(), 'https://')) {
         $add('PUBLIC_BASE_URL', 'در Railway دکمه Generate Domain را بزن (خودش خوانده می‌شود) یا آدرس https را اینجا بگذار');
@@ -257,7 +257,7 @@ function run_migration(PDO $pdo): void {
 function ensure_admin(PDO $pdo): ?string {
     $u = trim(env('ADMIN_USERNAME'));
     $p = env('ADMIN_PASSWORD');
-    if ($u === '' || strlen($p) < 12) return null;
+    if ($u === '' || $p === '') return null;
     $pdo->prepare("INSERT INTO admins(username,password_hash,role) VALUES (?,?, 'super_admin')
       ON CONFLICT(username) DO UPDATE SET password_hash=EXCLUDED.password_hash,
         role='super_admin', is_active=TRUE")
@@ -328,7 +328,7 @@ function auto_startup(callable $log, ?callable $tg = null, array $opts = []): ar
     $base = public_base_url();
     $secret = env('TELEGRAM_WEBHOOK_SECRET');
     if (preg_match('/^\d+:[A-Za-z0-9_-]{30,}$/', trim(env('BOT_TOKEN')))
-        && strlen($secret) >= 32 && str_starts_with($base, 'https://')) {
+        && trim($secret) !== '' && str_starts_with($base, 'https://')) {
         if ($tg === null) {
             require_once __DIR__ . '/bot.php';
             $tg = fn($m, $p) => tg_api($m, $p);

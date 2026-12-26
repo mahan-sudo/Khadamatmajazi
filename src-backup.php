@@ -23,8 +23,8 @@ function backup_key(): string {
     if (env('DATA_ENCRYPTION_KEY') !== '' && hash_equals(env('DATA_ENCRYPTION_KEY'), $raw)) {
         throw new RuntimeException('کلید بکاپ باید با کلید داده فرق داشته باشد');
     }
-    // Same rule as the data key: base64-32 as-is, else any >=32-char random
-    // string derived with its own label so the two keys never collide.
+    // Same rule as the data key: base64-32 as-is, else any non-empty string
+    // derived with its own label so the two keys never collide.
     return derive_key($raw, 'blu-backup-key');
 }
 

@@ -69,25 +69,101 @@ function bot_set_state(PDO $pdo, int $userId, string $state, array $data = []): 
         ->execute([$userId, $state, json_encode($data, JSON_UNESCAPED_UNICODE)]);
 }
 
-function main_keyboard(): array {
-    return ['inline_keyboard' => [
-        [['text' => '🛍 خدمات', 'callback_data' => 'menu:services'], ['text' => '👛 کیف پول', 'callback_data' => 'menu:wallet']],
-        [['text' => '🧾 سفارش‌های من', 'callback_data' => 'menu:orders'], ['text' => '🎧 پشتیبانی', 'callback_data' => 'menu:support']],
-    ]];
+/**
+ * Bot admin = the numeric Telegram id in env ADMIN_TELEGRAM_ID (Railway
+ * Variables / cPanel .env). Empty or non-numeric => nobody is bot admin and
+ * the «پنل ادمین» button is shown to no one. This is checked on the server
+ * for every admin callback/message, not just by hiding the button.
+ */
+function is_bot_admin(int $telegramId): bool {
+    $admin = trim(env('ADMIN_TELEGRAM_ID'));
+    if ($admin === '' || !ctype_digit($admin) || $telegramId <= 0) return false;
+    return hash_equals($admin, (string)$telegramId);
 }
-function back_keyboard(): array {
-    return ['inline_keyboard' => [[['text' => '⬅️ منوی اصلی', 'callback_data' => 'menu:main']]]];
+
+function back_button(string $callback = 'menu:main'): array {
+    // Telegram Bot API button style: danger is the red style. Older
+    // Telegram clients that do not know styles simply show a normal button.
+    return ['text' => 'بازگشت↸', 'callback_data' => $callback, 'style' => 'danger'];
+}
+function back_keyboard(string $callback = 'menu:main'): array {
+    return ['inline_keyboard' => [[back_button($callback)]]];
+}
+function main_keyboard(bool $isAdmin = false): array {
+    $rows = [
+        [['text' => 'خرید خدمات', 'callback_data' => 'menu:services', 'style' => 'primary']],
+        [['text' => 'کیف پول', 'callback_data' => 'menu:wallet'],
+         ['text' => 'سفارش‌ها', 'callback_data' => 'menu:orders']],
+        [['text' => 'پشتیبانی', 'callback_data' => 'menu:support']],
+    ];
+    // Below the services, only for the admin (ADMIN_TELEGRAM_ID).
+    if ($isAdmin) $rows[] = [['text' => 'پنل ادمین', 'callback_data' => 'admin:panel']];
+    return ['inline_keyboard' => $rows];
+}
+function admin_back_keyboard(): array {
+    return back_keyboard('admin:panel');
+}
+
+/** Our own category layout for the shop; service rows stay in the database. */
+function service_categories(): array {
+    return [
+        'stars_gift' => [
+            'title' => 'استارز و گیفت',
+            'intro' => 'استارز یا گیفت موردنظرتان را انتخاب کنید. قیمت هر مورد روی همان دکمه آمده است.',
+            'codes' => ['stars', 'gift_stars'],
+        ],
+        'channel' => [
+            'title' => 'خدمات کانال',
+            'intro' => 'خدمت موردنظرتان را انتخاب کنید. قیمت هر مورد روی همان دکمه آمده است.',
+            'codes' => ['channel_views', 'channel_reactions', 'stars_reaction'],
+        ],
+        'premium' => [
+            'title' => 'پرمیوم تلگرام',
+            'intro' => 'مدت اشتراک را انتخاب کنید. قیمت هر دوره روی همان دکمه آمده است.',
+            'codes' => ['premium_3', 'premium_6', 'premium_12'],
+        ],
+        'crypto' => [
+            'title' => 'ارز دیجیتال',
+            'intro' => 'ارز موردنظرتان را انتخاب کنید. قیمت هر واحد روی همان دکمه آمده است.',
+            'codes' => ['gram', 'trx'],
+        ],
+    ];
+}
+function service_category_key(string $code): string {
+    foreach (service_categories() as $key => $category) {
+        if (in_array($code, $category['codes'], true)) return $key;
+    }
+    return 'stars_gift';
+}
+function service_display_name(array $svc): string {
+    return [
+        'stars' => 'استارز تلگرام',
+        'stars_reaction' => 'ری‌اکشن استارزی',
+        'gift_stars' => 'گیفت استارزی',
+        'channel_views' => 'ویو پست کانال',
+        'channel_reactions' => 'ری‌اکشن پست کانال',
+        'gram' => 'GRAM',
+        'trx' => 'TRX',
+        'premium_3' => 'پرمیوم ۳ ماهه',
+        'premium_6' => 'پرمیوم ۶ ماهه',
+        'premium_12' => 'پرمیوم ۱۲ ماهه',
+    ][(string)($svc['code'] ?? '')] ?? (string)$svc['title_fa'];
+}
+function service_button_label(array $svc): string {
+    // Name and price only. In particular, channel views/reactions carry no
+    // order code and no origin label.
+    return service_display_name($svc) . ' — ' . toman_fa((int)$svc['price_toman']);
 }
 
 function target_prompt(string $code): string {
     return match (true) {
         in_array($code, ['stars', 'gift_stars', 'premium_3', 'premium_6', 'premium_12'], true)
-            => 'یوزرنیم تلگرام گیرنده رو بفرست (مثلاً @username):',
+            => "نام کاربری گیرنده را ارسال کنید.\nنمونه: @username",
         in_array($code, ['stars_reaction', 'channel_views', 'channel_reactions'], true)
-            => 'لینک پست کانال رو بفرست (مثلاً https://t.me/channel/123):',
-        $code === 'gram' => 'آدرس کیف پول TON (GRAM) مقصد رو بفرست:',
-        $code === 'trx' => 'آدرس کیف پول TRON (TRX) مقصد رو بفرست:',
-        default => 'مقصد سفارش رو بفرست:',
+            => "لینک مستقیم پست را ارسال کنید.\nنمونه: https://t.me/channel/123\n\nکانال باید عمومی باشد و پست تا پایان تحویل در دسترس بماند.",
+        $code === 'gram' => "آدرس کیف پول مقصد GRAM را ارسال کنید.\nپیش از ارسال، آدرس را یک بار با دقت بررسی کنید.",
+        $code === 'trx' => "آدرس کیف پول مقصد TRX را ارسال کنید.\nپیش از ارسال، آدرس را یک بار با دقت بررسی کنید.",
+        default => 'مقصد سفارش را ارسال کنید.',
     };
 }
 function valid_target(string $code, string $target): bool {
@@ -106,7 +182,7 @@ function valid_target(string $code, string $target): bool {
 
 function order_status_fa(string $s): string {
     return ['pending_delivery' => 'در انتظار تحویل', 'delivering' => 'در حال تحویل',
-            'delivered' => 'تحویل‌شده ✅', 'failed' => 'ناموفق', 'refunded' => 'وجه برگشته',
+            'delivered' => 'تحویل‌شده', 'failed' => 'ناموفق', 'refunded' => 'بازگشت وجه',
             'cancelled' => 'لغوشده'][$s] ?? $s;
 }
 
@@ -134,68 +210,304 @@ function bot_handle_update(PDO $pdo, array $update, callable $send): bool {
     $user = upsert_user($pdo, (int)$from['id'], (string)($from['username'] ?? ''),
         trim(($from['first_name'] ?? '') . ' ' . ($from['last_name'] ?? '')));
     $userId = (int)$user['id'];
+    $isAdmin = is_bot_admin((int)$from['id']);
     if ($user['is_blocked']) {
-        $send('sendMessage', ['chat_id' => $chatId, 'text' => 'حساب شما مسدود است. با پشتیبانی در تماس باش.']);
+        $send('sendMessage', ['chat_id' => $chatId, 'text' => 'دسترسی حساب شما محدود شده است. برای بررسی موضوع، با پشتیبانی در تماس باشید.']);
         return true;
     }
     $reply = fn(string $text, ?array $kb = null) => $send('sendMessage',
         ['chat_id' => $chatId, 'text' => $text] + ($kb ? ['reply_markup' => $kb] : []));
 
-    $showMain = function () use ($reply, $pdo, $userId) {
+    $showMain = function () use ($reply, $pdo, $userId, $isAdmin, $from) {
         bot_set_state($pdo, $userId, 'idle');
-        $reply("سلام 👋 به Blu Telegram Services خوش اومدی.\nاستارز، گیفت، ویو و ری‌اکشن کانال، GRAM و TRX و پرمیوم تلگرام رو از اینجا بخر.", main_keyboard());
+        $st = $pdo->prepare("SELECT value FROM settings WHERE key='shop_name'");
+        $st->execute();
+        $shop = trim((string)($st->fetch()['value'] ?? '')) ?: 'Blu Telegram Services';
+        $bal = (int)$pdo->query("SELECT wallet_balance FROM users WHERE id=$userId")->fetch()['wallet_balance'];
+        $name = trim((string)($from['first_name'] ?? ''));
+        $hello = $name !== '' ? "سلام {$name}، خوش آمدید." : 'سلام، خوش آمدید.';
+        $reply("{$shop}\n\n{$hello}\nموجودی کیف پول: " . toman_fa($bal)
+            . "\n\nبرای شروع، یکی از بخش‌های زیر را انتخاب کنید.", main_keyboard($isAdmin));
     };
-    $showServices = function () use ($reply, $pdo) {
-        $rows = $pdo->query('SELECT * FROM services ORDER BY sort_order')->fetchAll();
+    $showServices = function () use ($reply, $pdo, $userId) {
+        bot_set_state($pdo, $userId, 'idle');
         $kb = [];
-        foreach ($rows as $r) {
-            $ready = service_ready($r);
-            $label = $r['title_fa'] . ($ready ? ' — ' . toman_fa((int)$r['price_toman']) . '/' . $r['unit'] : ' — متصل نیست');
-            $kb[] = [['text' => $label, 'callback_data' => 'svc:' . $r['code']]];
+        foreach (service_categories() as $key => $category) {
+            $kb[] = [['text' => $category['title'], 'callback_data' => 'cat:' . $key]];
         }
-        $kb[] = [['text' => '⬅️ منوی اصلی', 'callback_data' => 'menu:main']];
-        $reply('🛍 یه خدمت انتخاب کن:', ['inline_keyboard' => $kb]);
+        $kb[] = [back_button('menu:main')];
+        $reply("خرید خدمات\n\nدسته موردنظرتان را انتخاب کنید.", ['inline_keyboard' => $kb]);
+    };
+    $showCategory = function (string $key) use ($reply, $pdo, $userId) {
+        $categories = service_categories();
+        if (!isset($categories[$key])) $key = 'stars_gift';
+        bot_set_state($pdo, $userId, 'idle');
+        $category = $categories[$key];
+        $marks = implode(',', array_fill(0, count($category['codes']), '?'));
+        $st = $pdo->prepare("SELECT * FROM services WHERE code IN ($marks)");
+        $st->execute($category['codes']);
+        $byCode = [];
+        foreach ($st->fetchAll() as $row) $byCode[$row['code']] = $row;
+        $kb = [];
+        foreach ($category['codes'] as $code) {
+            if (!isset($byCode[$code])) continue;
+            $kb[] = [['text' => service_button_label($byCode[$code]), 'callback_data' => 'svc:' . $code]];
+        }
+        $kb[] = [back_button('menu:services')];
+        $reply($category['title'] . "\n\n" . $category['intro'], ['inline_keyboard' => $kb]);
     };
     $showWallet = function () use ($reply, $pdo, $userId) {
+        bot_set_state($pdo, $userId, 'idle');
         $bal = (int)$pdo->query("SELECT wallet_balance FROM users WHERE id=$userId")->fetch()['wallet_balance'];
         $st = $pdo->prepare('SELECT kind,amount_toman,note,created_at FROM wallet_ledger WHERE user_id=? ORDER BY id DESC LIMIT 5');
         $st->execute([$userId]);
-        $text = "👛 موجودی کیف پول: " . toman_fa($bal) . "\n\nبرای شارژ کیف پول با پشتیبانی در تماس باش تا موجودی‌ت شارژ بشه.";
+        $text = "کیف پول\n\nموجودی فعلی: " . toman_fa($bal)
+            . "\n\nبرای افزایش موجودی، از بخش پشتیبانی درخواست شارژ ثبت کنید.";
         $rows = $st->fetchAll();
         if ($rows) {
-            $text .= "\n\nآخرین تراکنش‌ها:";
-            foreach ($rows as $r) $text .= "\n• " . $r['kind'] . ': ' . toman_fa((int)$r['amount_toman']);
+            $kinds = ['purchase' => 'خرید', 'refund' => 'بازگشت وجه',
+                      'admin_adjust' => 'تغییر موجودی', 'topup' => 'شارژ کیف پول'];
+            $text .= "\n\nگردش‌های اخیر";
+            foreach ($rows as $r) {
+                $amount = (int)$r['amount_toman'];
+                $text .= "\n" . ($kinds[$r['kind']] ?? 'تراکنش') . ': '
+                    . ($amount < 0 ? '−' : '+') . toman_fa(abs($amount));
+            }
         }
         $reply($text, back_keyboard());
     };
     $showOrders = function () use ($reply, $pdo, $userId) {
-        $st = $pdo->prepare('SELECT o.id,o.quantity,o.total_toman,o.target,o.status,s.title_fa,s.unit
+        bot_set_state($pdo, $userId, 'idle');
+        $st = $pdo->prepare('SELECT o.id,o.quantity,o.total_toman,o.target,o.status,s.code,s.title_fa,s.unit
                              FROM orders o JOIN services s ON s.id=o.service_id
                              WHERE o.user_id=? ORDER BY o.id DESC LIMIT 10');
         $st->execute([$userId]);
         $rows = $st->fetchAll();
-        if (!$rows) { $reply('🧾 هنوز سفارشی نداری.', back_keyboard()); return; }
-        $text = "🧾 سفارش‌های من:\n";
+        if (!$rows) {
+            $reply("سفارش‌ها\n\nهنوز سفارشی ثبت نکرده‌اید. از بخش خرید خدمات می‌توانید اولین سفارشتان را ثبت کنید.", back_keyboard());
+            return;
+        }
+        $text = "سفارش‌ها\n\nآخرین سفارش‌های شما:";
         foreach ($rows as $r) {
-            $text .= "\n#{$r['id']} {$r['title_fa']} — " . number_format((int)$r['quantity']) . " {$r['unit']}"
-                . ' — ' . toman_fa((int)$r['total_toman']) . ' — ' . order_status_fa($r['status']);
+            $text .= "\n\nسفارش {$r['id']} — " . service_display_name($r)
+                . "\nتعداد: " . number_format((int)$r['quantity']) . " {$r['unit']}"
+                . "\nمبلغ: " . toman_fa((int)$r['total_toman'])
+                . "\nوضعیت: " . order_status_fa($r['status']);
         }
         $reply($text, back_keyboard());
+    };
+
+    // ---- Admin panel inside the bot (only ADMIN_TELEGRAM_ID) ----
+    $showAdminPanel = function () use ($reply, $pdo, $userId) {
+        bot_set_state($pdo, $userId, 'idle');
+        $users = (int)$pdo->query('SELECT count(*) c FROM users')->fetch()['c'];
+        $orders = (int)$pdo->query('SELECT count(*) c FROM orders')->fetch()['c'];
+        $pending = (int)$pdo->query("SELECT count(*) c FROM orders WHERE status IN ('pending_delivery','delivering')")->fetch()['c'];
+        $tickets = (int)$pdo->query("SELECT count(*) c FROM support_tickets WHERE status='open'")->fetch()['c'];
+        $balance = (int)$pdo->query('SELECT COALESCE(SUM(wallet_balance),0) s FROM users')->fetch()['s'];
+        $reply("پنل ادمین\n\nکاربران: " . number_format($users)
+            . "\nسفارش‌ها: " . number_format($orders) . ' (در انتظار تحویل: ' . number_format($pending) . ')'
+            . "\nدرخواست‌های پشتیبانی باز: " . number_format($tickets)
+            . "\nمجموع موجودی کیف پول‌ها: " . toman_fa($balance)
+            . "\n\nبخش موردنظرتان را انتخاب کنید.",
+            ['inline_keyboard' => [
+                [['text' => 'خدمات و قیمت‌ها', 'callback_data' => 'admin:services']],
+                [['text' => 'سفارش‌ها', 'callback_data' => 'admin:orders'],
+                 ['text' => 'کاربران و موجودی', 'callback_data' => 'admin:users']],
+                [['text' => 'تنظیمات', 'callback_data' => 'admin:settings']],
+                [back_button('menu:main')],
+            ]]);
+    };
+    $showAdminServices = function () use ($reply, $pdo) {
+        $rows = $pdo->query('SELECT * FROM services ORDER BY sort_order')->fetchAll();
+        $text = "خدمات و قیمت‌ها\n\nبرای تغییر وضعیت هر خدمت، دکمه همان خدمت را انتخاب کنید. برای ویرایش قیمت، دکمه «قیمت» را بزنید.\n"
+            . "خدمتی که اتصال آن برقرار نیست، حتی در حالت فعال نیز فروخته نمی‌شود.\n";
+        $kb = [];
+        foreach ($rows as $r) {
+            $ready = service_ready($r);
+            $text .= "\n" . service_display_name($r) . ' — ' . toman_fa((int)$r['price_toman']) . "/{$r['unit']}"
+                . ' — ' . (!empty($r['is_enabled']) ? 'فعال' : 'غیرفعال')
+                . ' — ' . ($ready ? 'متصل' : 'متصل نیست');
+            $kb[] = [
+                ['text' => (!empty($r['is_enabled']) ? 'فعال: ' : 'غیرفعال: ') . service_display_name($r),
+                 'callback_data' => 'admin:svc_toggle:' . $r['code']],
+                ['text' => 'قیمت', 'callback_data' => 'admin:svc_price:' . $r['code']],
+            ];
+        }
+        $kb[] = [back_button('admin:panel')];
+        $reply($text, ['inline_keyboard' => $kb]);
+    };
+    $showAdminOrders = function () use ($reply, $pdo) {
+        $rows = $pdo->query('SELECT o.*,s.code,s.title_fa,s.unit FROM orders o JOIN services s ON s.id=o.service_id
+                             ORDER BY o.id DESC LIMIT 10')->fetchAll();
+        if (!$rows) { $reply("سفارش‌ها\n\nهنوز سفارشی ثبت نشده است.", admin_back_keyboard()); return; }
+        $text = "سفارش‌ها\n\nآخرین سفارش‌های ثبت‌شده:";
+        $kb = [];
+        foreach ($rows as $r) {
+            $text .= "\n\nسفارش {$r['id']} — " . service_display_name($r)
+                . "\nتعداد: " . number_format((int)$r['quantity']) . " {$r['unit']}"
+                . "\nمبلغ: " . toman_fa((int)$r['total_toman'])
+                . "\nوضعیت: " . order_status_fa($r['status'])
+                . "\nمقصد: {$r['target']}";
+            if (in_array($r['status'], ['pending_delivery', 'delivering', 'failed'], true)) {
+                $kb[] = [['text' => "بازگشت وجه سفارش {$r['id']}", 'callback_data' => 'admin:refund:' . $r['id']]];
+            }
+        }
+        $kb[] = [back_button('admin:panel')];
+        $reply($text, ['inline_keyboard' => $kb]);
+    };
+    $showAdminUsers = function () use ($reply, $pdo) {
+        $rows = $pdo->query('SELECT * FROM users ORDER BY id DESC LIMIT 10')->fetchAll();
+        if (!$rows) { $reply("کاربران و موجودی\n\nهنوز کاربری ثبت نشده است.", admin_back_keyboard()); return; }
+        $text = "کاربران و موجودی\n\nده کاربر اخیر در ادامه آمده‌اند. برای هر کاربر می‌توانید موجودی را افزایش یا کاهش دهید و وضعیت دسترسی را تغییر دهید.\n";
+        $kb = [];
+        foreach ($rows as $r) {
+            $uname = decrypt_field($r['username_enc'] ?? null);
+            $name = decrypt_field($r['display_name_enc'] ?? null);
+            $tg = decrypt_field($r['telegram_id_enc'] ?? null);
+            $text .= "\nکاربر {$r['id']} — " . ($name ?: 'بدون نام') . ($uname ? " (@$uname)" : '')
+                . ($tg ? "\nآیدی عددی: $tg" : '') . "\nموجودی: " . toman_fa((int)$r['wallet_balance'])
+                . (!empty($r['is_blocked']) ? "\nوضعیت: مسدود" : '') . "\n";
+            $kb[] = [
+                ['text' => "افزایش {$r['id']}", 'callback_data' => 'admin:user_add:' . $r['id']],
+                ['text' => "کاهش {$r['id']}", 'callback_data' => 'admin:user_sub:' . $r['id']],
+                ['text' => (!empty($r['is_blocked']) ? "آزادسازی {$r['id']}" : "مسدودسازی {$r['id']}"),
+                 'callback_data' => 'admin:user_block:' . $r['id']],
+            ];
+        }
+        $kb[] = [back_button('admin:panel')];
+        $reply($text, ['inline_keyboard' => $kb]);
+    };
+    $showAdminSettings = function () use ($reply, $pdo) {
+        $get = function (string $k) use ($pdo): string {
+            $st = $pdo->prepare('SELECT value FROM settings WHERE key=?');
+            $st->execute([$k]);
+            return (string)($st->fetch()['value'] ?? '');
+        };
+        $base = public_base_url();
+        $reply("تنظیمات\n\nنام فروشگاه: " . ($get('shop_name') ?: 'ثبت نشده')
+            . "\nآیدی پشتیبانی: @" . ($get('support_handle') ?: 'ثبت نشده')
+            . "\nحالت تعمیرات: " . ($get('maintenance') === '1' ? 'روشن' : 'خاموش')
+            . "\nدسترسی ادمین ربات: تنظیم شده است"
+            . ($base !== '' ? "\nنشانی پنل وب: $base/admin" : ''),
+            ['inline_keyboard' => [
+                [['text' => 'ویرایش نام فروشگاه', 'callback_data' => 'admin:set_name'],
+                 ['text' => 'ویرایش آیدی پشتیبانی', 'callback_data' => 'admin:set_support']],
+                [['text' => ($get('maintenance') === '1' ? 'خاموش‌کردن تعمیرات' : 'روشن‌کردن تعمیرات'),
+                  'callback_data' => 'admin:toggle_maintenance']],
+                [back_button('admin:panel')],
+            ]]);
     };
 
     try {
         if ($cb) {
             $send('answerCallbackQuery', ['callback_query_id' => $cb['id']]);
             $data = (string)($cb['data'] ?? '');
-            if (!rate_limit($pdo, 'bot:' . $userId, 60)) { $reply('یه کم آروم‌تر 😅 چند ثانیه صبر کن.'); return true; }
+            if (!rate_limit($pdo, 'bot:' . $userId, 60)) { $reply('درخواست‌ها با فاصله کوتاه ارسال شده‌اند. چند لحظه صبر کنید و دوباره تلاش کنید.'); return true; }
 
             if ($data === 'menu:main') { $showMain(); return true; }
             if ($data === 'menu:services') { $showServices(); return true; }
+            if (str_starts_with($data, 'cat:')) { $showCategory(substr($data, 4)); return true; }
             if ($data === 'menu:wallet') { $showWallet(); return true; }
             if ($data === 'menu:orders') { $showOrders(); return true; }
             if ($data === 'menu:support') {
                 bot_set_state($pdo, $userId, 'await_support');
-                $reply('🎧 پیامت رو بنویس تا برای پشتیبانی ثبت بشه. برای لغو /cancel رو بفرست.');
+                $reply("پشتیبانی\n\nپیامتان را بنویسید تا برای بررسی ثبت شود. اگر درباره سفارش مشخصی است، شماره سفارش را هم در پیام بیاورید.", back_keyboard());
+                return true;
+            }
+            if (str_starts_with($data, 'admin:')) {
+                // Server-side check on EVERY admin action: hiding the button
+                // is not the protection. Non-admins get a plain denial and
+                // nothing about the panel.
+                if (!$isAdmin) { $reply('این بخش در دسترس شما نیست.', main_keyboard(false)); return true; }
+                $parts = explode(':', $data);
+                $action = $parts[1] ?? '';
+                $arg = $parts[2] ?? '';
+                if ($action === 'panel') { $showAdminPanel(); return true; }
+                if ($action === 'services') { $showAdminServices(); return true; }
+                if ($action === 'orders') { $showAdminOrders(); return true; }
+                if ($action === 'users') { $showAdminUsers(); return true; }
+                if ($action === 'settings') { $showAdminSettings(); return true; }
+                if ($action === 'svc_toggle') {
+                    $st = $pdo->prepare('UPDATE services SET is_enabled=NOT is_enabled, updated_at=now()
+                                         WHERE code=? RETURNING code,title_fa,is_enabled');
+                    $st->execute([$arg]);
+                    $svc = $st->fetch();
+                    if (!$svc) { $reply('خدمت انتخاب‌شده پیدا نشد.', admin_back_keyboard()); return true; }
+                    audit($pdo, 'service.toggled', 'service', $arg,
+                        ['enabled' => !empty($svc['is_enabled']), 'via' => 'bot_admin']);
+                    $reply('وضعیت «' . service_display_name($svc) . '» به‌روز شد: '
+                        . (!empty($svc['is_enabled']) ? 'فعال' : 'غیرفعال'));
+                    $showAdminServices();
+                    return true;
+                }
+                if ($action === 'svc_price') {
+                    $st = $pdo->prepare('SELECT code,title_fa,unit,price_toman FROM services WHERE code=?');
+                    $st->execute([$arg]);
+                    $svc = $st->fetch();
+                    if (!$svc) { $reply('خدمت انتخاب‌شده پیدا نشد.', admin_back_keyboard()); return true; }
+                    bot_set_state($pdo, $userId, 'await_admin_price', ['code' => $arg]);
+                    $reply('ویرایش قیمت\n\nخدمت: ' . service_display_name($svc)
+                        . "\nقیمت فعلی هر {$svc['unit']}: " . toman_fa((int)$svc['price_toman'])
+                        . "\n\nقیمت جدید را به تومان ارسال کنید.", admin_back_keyboard());
+                    return true;
+                }
+                if ($action === 'refund' && ctype_digit($arg)) {
+                    $reply("بازگشت وجه\n\nمبلغ سفارش {$arg} به کیف پول مشتری برگردد؟",
+                        ['inline_keyboard' => [[
+                            ['text' => 'تأیید بازگشت وجه', 'callback_data' => 'admin:refund_yes:' . $arg, 'style' => 'success'],
+                            back_button('admin:orders'),
+                        ]]]);
+                    return true;
+                }
+                if ($action === 'refund_yes' && ctype_digit($arg)) {
+                    $done = refund_order($pdo, (int)$arg, 'بازگشت وجه توسط ادمین (ربات)');
+                    $reply($done ? "بازگشت وجه سفارش {$arg} انجام شد."
+                        : 'بازگشت وجه این سفارش ممکن نیست؛ ممکن است تحویل شده یا پیش‌تر برگشته باشد.');
+                    $showAdminOrders();
+                    return true;
+                }
+                if (($action === 'user_add' || $action === 'user_sub') && ctype_digit($arg)) {
+                    bot_set_state($pdo, $userId, 'await_admin_balance',
+                        ['target_user' => (int)$arg, 'sign' => $action === 'user_add' ? 1 : -1,
+                         'nonce' => bin2hex(random_bytes(16))]);
+                    $reply(($action === 'user_add' ? 'افزایش موجودی' : 'کاهش موجودی')
+                        . "\n\nکاربر: {$arg}\nمبلغ را به تومان ارسال کنید.", admin_back_keyboard());
+                    return true;
+                }
+                if ($action === 'user_block' && ctype_digit($arg)) {
+                    if ((int)$arg === $userId) { $reply('امکان مسدودسازی حساب خودتان وجود ندارد.', admin_back_keyboard()); return true; }
+                    $st = $pdo->prepare('UPDATE users SET is_blocked=NOT is_blocked, updated_at=now()
+                                         WHERE id=? RETURNING is_blocked');
+                    $st->execute([(int)$arg]);
+                    $row = $st->fetch();
+                    if (!$row) { $reply('کاربر انتخاب‌شده پیدا نشد.', admin_back_keyboard()); return true; }
+                    audit($pdo, 'user.block_toggled', 'user', $arg,
+                        ['blocked' => !empty($row['is_blocked']), 'via' => 'bot_admin']);
+                    $reply("وضعیت کاربر {$arg} به‌روز شد: " . (!empty($row['is_blocked']) ? 'مسدود' : 'فعال'));
+                    $showAdminUsers();
+                    return true;
+                }
+                if ($action === 'set_name' || $action === 'set_support') {
+                    bot_set_state($pdo, $userId, 'await_admin_setting',
+                        ['key' => $action === 'set_name' ? 'shop_name' : 'support_handle']);
+                    $reply($action === 'set_name'
+                        ? "ویرایش نام فروشگاه\n\nنام جدید را ارسال کنید."
+                        : "ویرایش آیدی پشتیبانی\n\nآیدی را بدون @ ارسال کنید.", admin_back_keyboard());
+                    return true;
+                }
+                if ($action === 'toggle_maintenance') {
+                    $st = $pdo->prepare("SELECT value FROM settings WHERE key='maintenance'");
+                    $st->execute();
+                    $on = (($st->fetch()['value'] ?? '0') === '1');
+                    settings_set($pdo, 'maintenance', $on ? '0' : '1');
+                    audit($pdo, 'settings.updated', 'settings', 'maintenance',
+                        ['maintenance' => !$on, 'via' => 'bot_admin']);
+                    $reply($on ? 'حالت تعمیرات خاموش شد.' : 'حالت تعمیرات روشن شد.');
+                    $showAdminSettings();
+                    return true;
+                }
+                $reply('این انتخاب معتبر نیست.', admin_back_keyboard());
                 return true;
             }
             if (str_starts_with($data, 'svc:')) {
@@ -203,22 +515,28 @@ function bot_handle_update(PDO $pdo, array $update, callable $send): bool {
                 $st = $pdo->prepare('SELECT * FROM services WHERE code=?');
                 $st->execute([$code]);
                 $svc = $st->fetch();
-                if (!$svc) { $reply('این خدمت پیدا نشد.', back_keyboard()); return true; }
+                if (!$svc) { $reply('خدمت انتخاب‌شده پیدا نشد.', back_keyboard('menu:services')); return true; }
                 if (!service_ready($svc)) {
                     // Honest state, before any money moves.
-                    $reply("«{$svc['title_fa']}» هنوز متصل نیست و قابل خرید نیست؛ پولی از حسابت کم نمی‌شه. به‌زودی فعال می‌شه.", back_keyboard());
+                    $reply(service_display_name($svc) . "\n\nاین خدمت هنوز فعال نشده است. سفارشی ثبت نشد و مبلغی از کیف پول شما کسر نشده است.",
+                        back_keyboard('cat:' . service_category_key($code)));
                     return true;
                 }
                 $note = $code === 'gift_stars'
-                    ? "\nگیفت با اکانت جدا و مخصوص فروش زده می‌شه." : '';
+                    ? "\nارسال گیفت با حساب جداگانه مخصوص فروش انجام می‌شود." : '';
                 if ((int)$svc['min_qty'] === (int)$svc['max_qty']) {
                     bot_set_state($pdo, $userId, 'await_target', ['code' => $code, 'qty' => (int)$svc['min_qty']]);
-                    $reply("{$svc['title_fa']} — " . toman_fa((int)$svc['price_toman']) . "$note\n" . target_prompt($code));
+                    $reply(service_display_name($svc) . "\nمبلغ: " . toman_fa((int)$svc['price_toman'])
+                        . "$note\n\n" . target_prompt($code),
+                        back_keyboard('cat:' . service_category_key($code)));
                 } else {
                     bot_set_state($pdo, $userId, 'await_qty', ['code' => $code]);
-                    $reply("{$svc['title_fa']} — هر {$svc['unit']} " . toman_fa((int)$svc['price_toman'])
-                        . "\nتعداد رو بفرست (بین " . number_format((int)$svc['min_qty'])
-                        . ' تا ' . number_format((int)$svc['max_qty']) . ").$note");
+                    $reply(service_display_name($svc)
+                        . "\nقیمت هر {$svc['unit']}: " . toman_fa((int)$svc['price_toman'])
+                        . "\n\nتعداد موردنظرتان را ارسال کنید."
+                        . "\nحداقل " . number_format((int)$svc['min_qty'])
+                        . ' و حداکثر ' . number_format((int)$svc['max_qty']) . " {$svc['unit']}.$note",
+                        back_keyboard('cat:' . service_category_key($code)));
                 }
                 return true;
             }
@@ -226,7 +544,7 @@ function bot_handle_update(PDO $pdo, array $update, callable $send): bool {
                 $state = bot_state($pdo, $userId);
                 $d = $state['data'];
                 if ($state['state'] !== 'await_confirm' || empty($d['nonce'])) {
-                    $reply('این سفارش دیگه معتبر نیست؛ از اول انتخاب کن.', main_keyboard());
+                    $reply('این مرحله منقضی شده است. لطفاً خرید را از ابتدا آغاز کنید.', main_keyboard($isAdmin));
                     return true;
                 }
                 // Idempotency key from the confirmation nonce: double taps and
@@ -235,68 +553,152 @@ function bot_handle_update(PDO $pdo, array $update, callable $send): bool {
                     (string)$d['target'], 'bot:' . $userId . ':' . $d['nonce']);
                 bot_set_state($pdo, $userId, 'idle');
                 $bal = (int)$pdo->query("SELECT wallet_balance FROM users WHERE id=$userId")->fetch()['wallet_balance'];
-                $reply("✅ سفارش #{$order['id']} ثبت شد و مبلغ " . toman_fa((int)$order['total_toman'])
-                    . " از کیف پولت کم شد.\nوضعیت: " . order_status_fa($order['status'])
-                    . "\nموجودی جدید: " . toman_fa($bal), main_keyboard());
+                $reply("سفارش شما ثبت شد.\n\nشماره سفارش: {$order['id']}"
+                    . "\nمبلغ پرداخت‌شده: " . toman_fa((int)$order['total_toman'])
+                    . "\nوضعیت: " . order_status_fa($order['status'])
+                    . "\nموجودی کیف پول: " . toman_fa($bal), main_keyboard($isAdmin));
                 return true;
             }
-            if ($data === 'buy:cancel') { $showMain(); return true; }
-            $reply('دستور نامعتبره.', main_keyboard());
+            if ($data === 'buy:cancel') {
+                $state = bot_state($pdo, $userId);
+                $showCategory(service_category_key((string)($state['data']['code'] ?? '')));
+                return true;
+            }
+            $reply('این انتخاب معتبر نیست.', main_keyboard($isAdmin));
             return true;
         }
 
         if ($msg) {
             $text = trim((string)($msg['text'] ?? ''));
-            if (!rate_limit($pdo, 'bot:' . $userId, 60)) { $reply('یه کم آروم‌تر 😅 چند ثانیه صبر کن.'); return true; }
+            if (!rate_limit($pdo, 'bot:' . $userId, 60)) { $reply('درخواست‌ها با فاصله کوتاه ارسال شده‌اند. چند لحظه صبر کنید و دوباره تلاش کنید.'); return true; }
             if ($text === '/start' || $text === '/menu') { $showMain(); return true; }
             if ($text === '/wallet') { $showWallet(); return true; }
             if ($text === '/orders') { $showOrders(); return true; }
             if ($text === '/support') {
                 bot_set_state($pdo, $userId, 'await_support');
-                $reply('🎧 پیامت رو بنویس تا برای پشتیبانی ثبت بشه.');
+                $reply("پشتیبانی\n\nپیامتان را بنویسید تا برای بررسی ثبت شود. اگر درباره سفارش مشخصی است، شماره سفارش را هم در پیام بیاورید.", back_keyboard());
                 return true;
             }
             if ($text === '/cancel') { $showMain(); return true; }
+            if ($text === '/admin') {
+                if (!$isAdmin) { $reply('این بخش در دسترس شما نیست.', main_keyboard(false)); return true; }
+                $showAdminPanel(); return true;
+            }
 
             $state = bot_state($pdo, $userId);
             $d = $state['data'];
+            if (str_starts_with($state['state'], 'await_admin_')) {
+                // Re-check on the server before applying anything.
+                if (!$isAdmin) {
+                    bot_set_state($pdo, $userId, 'idle');
+                    $reply('این بخش در دسترس شما نیست.', main_keyboard(false));
+                    return true;
+                }
+                if ($state['state'] === 'await_admin_price') {
+                    $num = fa_digits($text);
+                    if (!ctype_digit($num) || strlen($num) > 15) {
+                        $reply('قیمت را فقط با عدد و به تومان ارسال کنید.', admin_back_keyboard()); return true;
+                    }
+                    $st = $pdo->prepare('UPDATE services SET price_toman=?, updated_at=now()
+                                         WHERE code=? RETURNING code,title_fa,unit');
+                    $st->execute([(int)$num, (string)($d['code'] ?? '')]);
+                    $svc = $st->fetch();
+                    bot_set_state($pdo, $userId, 'idle');
+                    if (!$svc) { $reply('خدمت انتخاب‌شده پیدا نشد.', admin_back_keyboard()); return true; }
+                    audit($pdo, 'service.price_updated', 'service', (string)$d['code'],
+                        ['price_toman' => (int)$num, 'via' => 'bot_admin']);
+                    $reply('قیمت «' . service_display_name($svc) . '» به‌روز شد: '
+                        . toman_fa((int)$num) . " برای هر {$svc['unit']}.");
+                    $showAdminServices();
+                    return true;
+                }
+                if ($state['state'] === 'await_admin_balance') {
+                    $num = fa_digits($text);
+                    if (!ctype_digit($num) || (int)$num <= 0 || strlen($num) > 15) {
+                        $reply('مبلغ را فقط با عدد و به تومان ارسال کنید.', admin_back_keyboard()); return true;
+                    }
+                    $amount = (int)$num * ((int)($d['sign'] ?? 1) < 0 ? -1 : 1);
+                    $targetUser = (int)($d['target_user'] ?? 0);
+                    // Idempotency key from the prompt nonce: a repeated message
+                    // flow cannot adjust the same balance twice.
+                    $pdo->beginTransaction();
+                    try {
+                        $ledger = wallet_move($pdo, $targetUser, $amount, 'admin_adjust',
+                            'bot-admin:' . $userId . ':' . (string)($d['nonce'] ?? ''), null,
+                            'تغییر موجودی توسط ادمین (ربات)');
+                        audit($pdo, 'wallet.adjusted', 'user', (string)$targetUser,
+                            ['amount' => $amount, 'via' => 'bot_admin']);
+                        $pdo->commit();
+                    } catch (Throwable $e) {
+                        if ($pdo->inTransaction()) $pdo->rollBack();
+                        throw $e;
+                    }
+                    bot_set_state($pdo, $userId, 'idle');
+                    $reply("موجودی کاربر {$targetUser} به‌روز شد.\nموجودی جدید: " . toman_fa((int)$ledger['balance_after']));
+                    $showAdminUsers();
+                    return true;
+                }
+                if ($state['state'] === 'await_admin_setting') {
+                    $key = (string)($d['key'] ?? '');
+                    if (!in_array($key, ['shop_name', 'support_handle'], true)) {
+                        bot_set_state($pdo, $userId, 'idle');
+                        $reply('این انتخاب معتبر نیست.', admin_back_keyboard());
+                        return true;
+                    }
+                    $value = $key === 'support_handle' ? ltrim(trim($text), '@') : trim($text);
+                    if ($value === '' || strlen($value) > 100
+                        || ($key === 'support_handle' && !preg_match('/^[A-Za-z][A-Za-z0-9_]{4,31}$/', $value))) {
+                        $reply('مقدار ارسال‌شده معتبر نیست. لطفاً دوباره ارسال کنید.', admin_back_keyboard()); return true;
+                    }
+                    settings_set($pdo, $key, $value);
+                    audit($pdo, 'settings.updated', 'settings', $key, ['via' => 'bot_admin']);
+                    bot_set_state($pdo, $userId, 'idle');
+                    $reply('تنظیم موردنظر ذخیره شد.');
+                    $showAdminSettings();
+                    return true;
+                }
+                bot_set_state($pdo, $userId, 'idle');
+                $reply('این انتخاب معتبر نیست.', admin_back_keyboard());
+                return true;
+            }
             if ($state['state'] === 'await_support') {
-                if ($text === '' || strlen($text) > 2000) { $reply('پیام خالی یا خیلی طولانیه؛ کوتاه‌تر بنویس.'); return true; }
+                if ($text === '' || strlen($text) > 2000) { $reply('پیام شما خالی یا بیش از حد طولانی است. لطفاً متن کوتاه‌تری ارسال کنید.', back_keyboard()); return true; }
                 $pdo->prepare('INSERT INTO support_tickets(user_id,message) VALUES (?,?)')->execute([$userId, $text]);
                 $ticketId = (int)$pdo->lastInsertId();
                 bot_set_state($pdo, $userId, 'idle');
-                $reply("🎧 تیکت #$ticketId ثبت شد. پشتیبانی بررسی می‌کنه.", main_keyboard());
+                $reply("درخواست پشتیبانی شما ثبت شد.\nشماره درخواست: {$ticketId}", main_keyboard($isAdmin));
                 $adminChat = env('ADMIN_TELEGRAM_ID');
                 if ($adminChat !== '' && ctype_digit(ltrim($adminChat, '-'))) {
                     try { $send('sendMessage', ['chat_id' => (int)$adminChat,
-                        'text' => "🎧 تیکت جدید #$ticketId:\n" . $text]); } catch (Throwable) {}
+                        'text' => "درخواست پشتیبانی جدید\nشماره درخواست: {$ticketId}\n\n" . $text]); } catch (Throwable) {}
                 }
                 return true;
             }
             if ($state['state'] === 'await_qty') {
                 $qtyStr = fa_digits($text);
-                if (!ctype_digit($qtyStr)) { $reply('تعداد رو فقط با عدد بفرست.'); return true; }
+                if (!ctype_digit($qtyStr)) { $reply('تعداد را فقط با عدد ارسال کنید.', back_keyboard('cat:' . service_category_key((string)($d['code'] ?? '')))); return true; }
                 $qty = (int)$qtyStr;
                 $st = $pdo->prepare('SELECT * FROM services WHERE code=?');
                 $st->execute([$d['code']]);
                 $svc = $st->fetch();
                 if (!$svc || $qty < (int)$svc['min_qty'] || $qty > (int)$svc['max_qty']) {
-                    $reply('تعداد خارج از بازه مجازه؛ دوباره بفرست.'); return true;
+                    $reply('تعداد انتخاب‌شده در محدوده مجاز نیست. لطفاً عدد دیگری ارسال کنید.', back_keyboard('cat:' . service_category_key((string)($d['code'] ?? '')))); return true;
                 }
                 bot_set_state($pdo, $userId, 'await_target', ['code' => $d['code'], 'qty' => $qty]);
-                $reply(target_prompt((string)$d['code']));
+                $reply(target_prompt((string)$d['code']),
+                    back_keyboard('cat:' . service_category_key((string)$d['code'])));
                 return true;
             }
             if ($state['state'] === 'await_target') {
                 if (!valid_target((string)$d['code'], $text)) {
-                    $reply('مقصد معتبر نیست؛ دوباره دقیق بفرست.'); return true;
+                    $reply('مقصد ارسال‌شده معتبر نیست. لطفاً آن را دقیق و کامل ارسال کنید.', back_keyboard('cat:' . service_category_key((string)($d['code'] ?? '')))); return true;
                 }
                 $st = $pdo->prepare('SELECT * FROM services WHERE code=?');
                 $st->execute([$d['code']]);
                 $svc = $st->fetch();
                 if (!$svc || !service_ready($svc)) {
                     bot_set_state($pdo, $userId, 'idle');
-                    $reply('این خدمت الان متصل نیست؛ پولی کم نشد.', main_keyboard());
+                    $reply('این خدمت در حال حاضر فعال نیست. سفارشی ثبت نشد و مبلغی از کیف پول شما کسر نشده است.', main_keyboard($isAdmin));
                     return true;
                 }
                 $total = (int)$svc['price_toman'] * (int)$d['qty']; // server price only
@@ -304,22 +706,31 @@ function bot_handle_update(PDO $pdo, array $update, callable $send): bool {
                 $nonce = bin2hex(random_bytes(16));
                 bot_set_state($pdo, $userId, 'await_confirm',
                     ['code' => $d['code'], 'qty' => (int)$d['qty'], 'target' => $text, 'nonce' => $nonce]);
-                $reply("خلاصه سفارش:\n{$svc['title_fa']} — " . number_format((int)$d['qty']) . " {$svc['unit']}"
-                    . "\nمقصد: $text\nمبلغ: " . toman_fa($total)
+                $reply("بررسی سفارش\n\nخدمت: " . service_display_name($svc)
+                    . "\nتعداد: " . number_format((int)$d['qty']) . " {$svc['unit']}"
+                    . "\nمقصد: $text"
+                    . "\nمبلغ قابل پرداخت: " . toman_fa($total)
                     . "\nموجودی کیف پول: " . toman_fa($bal)
-                    . ($bal < $total ? "\n⚠️ موجودی کافی نیست؛ اول کیف پول رو شارژ کن." : '')
-                    . "\nتأیید می‌کنی؟",
-                    ['inline_keyboard' => [[
-                        ['text' => '✅ تأیید و پرداخت', 'callback_data' => 'buy:confirm'],
-                        ['text' => '❌ انصراف', 'callback_data' => 'buy:cancel'],
-                    ]]]);
+                    . ($bal < $total ? "\n\nموجودی کیف پول برای این سفارش کافی نیست." : '')
+                    . "\n\nدر صورت درستی اطلاعات، خرید را تأیید کنید.",
+                    ['inline_keyboard' => [
+                        [['text' => 'تأیید خرید', 'callback_data' => 'buy:confirm', 'style' => 'success']],
+                        [back_button('buy:cancel')],
+                    ]]);
                 return true;
             }
             $showMain();
             return true;
         }
     } catch (ShopException $e) {
-        $reply('⚠️ ' . $e->getMessage(), main_keyboard());
+        $messages = [
+            'insufficient_balance' => 'موجودی کیف پول برای انجام این خرید کافی نیست.',
+            'provider_not_connected' => 'این خدمت در حال حاضر فعال نیست. سفارشی ثبت نشد و مبلغی از کیف پول شما کسر نشده است.',
+            'qty_out_of_range' => 'تعداد انتخاب‌شده در محدوده مجاز نیست.',
+            'service_not_found' => 'خدمت انتخاب‌شده پیدا نشد.',
+            'balance_conflict' => 'درخواست هم‌زمان دیگری روی موجودی شما ثبت شده است. چند لحظه صبر کنید و دوباره تلاش کنید.',
+        ];
+        $reply($messages[$e->errCode] ?? 'انجام این درخواست ممکن نشد. لطفاً دوباره تلاش کنید.', main_keyboard($isAdmin));
         return true;
     }
     return true;

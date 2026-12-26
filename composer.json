@@ -1,0 +1,1 @@
+{"config":{"sort-packages":true},"description":"Blu Telegram Services backend, bot and admin panel","license":"proprietary","name":"blu/telegram-services","require":{"danog/madelineproto":"^8.5","ext-fileinfo":"*","ext-gd":"*","ext-gmp":"*","ext-iconv":"*","ext-mbstring":"*","ext-openssl":"*","ext-pdo_pgsql":"*","ext-sodium":"*","ext-xml":"*","php":">=8.2"},"type":"project"}
